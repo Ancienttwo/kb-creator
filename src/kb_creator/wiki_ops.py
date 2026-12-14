@@ -69,6 +69,14 @@ def summarize_markdown(content: str, max_chars: int = 240) -> str:
     return text[:max_chars].strip()
 
 
+def _display_summary(text: str) -> str:
+    """Return index-safe summary text without embedded wikilinks."""
+    text = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", text)
+    text = re.sub(r"\[\[([^\]]+)\]\]", r"\1", text)
+    text = re.sub(r"\[\[[^\]]*$", "", text)
+    return text
+
+
 def render_kb_schema() -> str:
     """Return the fixed KB schema guide document."""
     return "\n".join([
@@ -198,7 +206,7 @@ def refresh_wiki_index(kb_root: Path, wiki_dir: Path, schema_path: Path | None =
             continue
         content = md_file.read_text(encoding="utf-8", errors="replace")
         frontmatter = parse_frontmatter(content)
-        summary = summarize_markdown(content, max_chars=180) or "_No summary available._"
+        summary = _display_summary(summarize_markdown(content, max_chars=180)) or "_No summary available._"
         title = frontmatter.get("title") or md_file.stem
         section = rel_path.split("/", 1)[0]
         notes.append({
@@ -224,7 +232,7 @@ def refresh_wiki_index(kb_root: Path, wiki_dir: Path, schema_path: Path | None =
         f"- Generated: {datetime.now(timezone.utc).isoformat()}",
     ]
     if schema_path is not None:
-        lines.append(f"- Schema: [{schema_path.name}](../{schema_path.name})")
+        lines.append(f"- Schema: [[{schema_path.stem}|{schema_path.name}]]")
     lines.extend([
         "- [[indexes/all-sources|All Sources]]",
         "- [[indexes/all-concepts|All Concepts]]",

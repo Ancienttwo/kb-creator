@@ -58,6 +58,8 @@ class KBState:
     last_filed_query: str = ""
     last_compile_workset: str = ""
     last_log_entry: str = ""
+    source_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
+    source_quality: dict[str, dict[str, Any]] = field(default_factory=dict)
     source_layer_status: dict[str, bool] = field(default_factory=_default_source_layer_status)
     created_at: str = ""
     updated_at: str = ""
@@ -109,6 +111,9 @@ class KBState:
         raw_path: str,
         source_hash: str,
         category: str = "",
+        profile: dict[str, Any] | None = None,
+        quality_gate: dict[str, Any] | None = None,
+        ocr_engine: str = "",
     ) -> None:
         """Record normalized raw content for a source file."""
         entry = self.files.get(source, {"status": "pending"})
@@ -119,6 +124,47 @@ class KBState:
             "category": category,
             "dirty": True,
         })
+        if profile is not None:
+            entry["profile"] = profile
+            self.source_profiles[source] = profile
+        if quality_gate is not None:
+            entry["quality_status"] = quality_gate.get("status", "unknown")
+            entry["failed_checks"] = quality_gate.get("failed_checks", [])
+            entry["quality_gate"] = quality_gate
+            self.source_quality[source] = quality_gate
+        if ocr_engine:
+            entry["ocr_engine"] = ocr_engine
+        self.files[source] = entry
+
+    def mark_blocked(
+        self,
+        source: str,
+        source_hash: str,
+        profile: dict[str, Any] | None,
+        quality_gate: dict[str, Any] | None,
+        error: str,
+        category: str = "",
+        ocr_engine: str = "",
+    ) -> None:
+        """Record a source that was intentionally blocked before raw ingest."""
+        entry = self.files.get(source, {"status": "pending"})
+        entry.update({
+            "status": "blocked_quality_gate",
+            "hash": source_hash,
+            "category": category,
+            "dirty": False,
+            "error": error,
+        })
+        if profile is not None:
+            entry["profile"] = profile
+            self.source_profiles[source] = profile
+        if quality_gate is not None:
+            entry["quality_status"] = quality_gate.get("status", "blocked_quality_gate")
+            entry["failed_checks"] = quality_gate.get("failed_checks", [])
+            entry["quality_gate"] = quality_gate
+            self.source_quality[source] = quality_gate
+        if ocr_engine:
+            entry["ocr_engine"] = ocr_engine
         self.files[source] = entry
 
     def mark_compiled(

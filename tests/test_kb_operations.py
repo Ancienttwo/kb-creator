@@ -10,6 +10,7 @@ from kb_creator.health import run_health_checks
 from kb_creator.lint import run_lint_checks
 from kb_creator.kb import compile_kb, ingest_kb, init_kb, registry_kb
 from kb_creator.query import run_query
+from kb_creator.wiki_ops import refresh_wiki_index
 
 
 def test_health_reports_summary_gap_for_uncompiled_raw(tmp_path):
@@ -25,6 +26,31 @@ def test_health_reports_summary_gap_for_uncompiled_raw(tmp_path):
     assert result.ok
     assert result.outputs["counts"]["summary_gaps"] == 1
     assert Path(result.outputs["report_path"]).exists()
+
+
+def test_refresh_wiki_index_sanitizes_summary_wikilinks(tmp_path):
+    kb_root = tmp_path / "kb"
+    wiki = kb_root / "wiki"
+    (wiki / "indexes").mkdir(parents=True)
+    (wiki / "indexes" / "all-sources.md").write_text(
+        "---\n"
+        'type: "index"\n'
+        "---\n\n"
+        "# All Sources\n\n"
+        "- [[wiki/summaries/child-kbs/child-kbs__source-one|Source One]] (`raw/source-one.md`)\n"
+        "- [[wiki/summaries/child-kbs/child-kbs__source-two-with-a-very-long-name-that-will-be-truncated-before-the-link-closes|Source Two]]\n",
+        encoding="utf-8",
+    )
+
+    schema = kb_root / "KB_SCHEMA.md"
+    schema.write_text("# Schema\n", encoding="utf-8")
+    refresh_wiki_index(kb_root, wiki, schema_path=schema)
+    index = (wiki / "index.md").read_text(encoding="utf-8")
+
+    assert "[[indexes/all-sources|all-sources]]" in index
+    assert "[[KB_SCHEMA|KB_SCHEMA.md]]" in index
+    assert "[KB_SCHEMA.md]" not in index
+    assert "[[wiki/summaries/child-kbs" not in index
 
 
 def test_query_materializes_output_and_registry_counts_outputs(tmp_path):

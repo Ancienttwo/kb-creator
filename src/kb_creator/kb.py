@@ -69,11 +69,21 @@ def _headings(text: str, limit: int = 8) -> list[str]:
         stripped = line.strip()
         if stripped.startswith("#"):
             heading = stripped.lstrip("#").strip()
-            if heading:
+            if (
+                heading
+                and len(heading) >= 3
+                and not _is_generated_ocr_heading(heading)
+                and "#" not in heading
+            ):
                 headings.append(heading)
         if len(headings) >= limit:
             break
     return headings
+
+
+def _is_generated_ocr_heading(text: str) -> bool:
+    lowered = text.strip().casefold()
+    return bool(re.fullmatch(r"pdf\s+\d+\s+(page|left|right)", lowered))
 
 
 def _first_paragraphs(text: str, max_chars: int = 700) -> str:
@@ -86,13 +96,25 @@ def _first_paragraphs(text: str, max_chars: int = 700) -> str:
         if in_code:
             continue
         stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped.startswith("|"):
+        if (
+            not stripped
+            or stripped.startswith("#")
+            or stripped.startswith("|")
+            or stripped.startswith("<!--")
+            or _is_generated_ocr_heading(stripped)
+            or "#" in stripped
+            or _cjk_count(stripped) < 12
+        ):
             continue
         body.append(stripped)
         if sum(len(part) for part in body) >= max_chars:
             break
     summary = " ".join(body).strip()
     return summary[:max_chars].strip()
+
+
+def _cjk_count(text: str) -> int:
+    return len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", text))
 
 
 def _category_for(rel_path: Path) -> str:
@@ -113,6 +135,12 @@ def _concept_candidates(title: str, headings: list[str]) -> list[str]:
     def add(candidate: str) -> None:
         candidate = re.sub(r"\s+", " ", candidate.strip(" -:#`"))
         if not candidate:
+            return
+        if _is_generated_ocr_heading(candidate):
+            return
+        if candidate.casefold() in {"pdf", "page", "left", "right"}:
+            return
+        if "#" in candidate:
             return
         key = candidate.casefold()
         if key in seen:
@@ -240,7 +268,10 @@ def _ensure_static_files(layout: KBLayout) -> None:
     if not layout.kb_schema_path.exists():
         layout.kb_schema_path.write_text(render_kb_schema(), encoding="utf-8")
     if not layout.wiki_log_path.exists():
-        layout.wiki_log_path.write_text("# KB Log\n\n", encoding="utf-8")
+        layout.wiki_log_path.write_text('---\ntype: "log"\n---\n\n# KB Log\n\n', encoding="utf-8")
+    elif not layout.wiki_log_path.read_text(encoding="utf-8", errors="replace").startswith("---"):
+        existing = layout.wiki_log_path.read_text(encoding="utf-8", errors="replace")
+        layout.wiki_log_path.write_text('---\ntype: "log"\n---\n\n' + existing, encoding="utf-8")
     if not (layout.wiki_dir / "index.md").exists():
         refresh_wiki_index(layout.root, layout.wiki_dir, schema_path=layout.kb_schema_path)
 
@@ -402,14 +433,16 @@ def ingest_kb(kb_root: Path, source_dir: Path, enhance_tables: bool = False) -> 
     _ensure_layout(layout)
     _ensure_static_files(layout)
     state = _load_state(layout)
+    source_input = Path(source_dir).resolve()
+    source_base = source_input.parent if source_input.is_file() else source_input
 
     result = Result(
         ok=True,
         action="kb_ingest",
-        inputs={"kb_root": str(layout.root), "source_dir": str(source_dir.resolve())},
+        inputs={"kb_root": str(layout.root), "source_dir": str(source_input)},
     )
 
-    scan_result = scan(source_dir.resolve(), artifacts_dir=layout.artifacts_dir)
+    scan_result = scan(source_input, artifacts_dir=layout.artifacts_dir)
     if not scan_result.ok:
         return scan_result
 
@@ -417,11 +450,12 @@ def ingest_kb(kb_root: Path, source_dir: Path, enhance_tables: bool = False) -> 
     ingested = 0
     skipped = 0
     failures: list[str] = []
+    blocked = 0
     touched_sources: list[str] = []
 
     for entry in manifest:
         rel_source = Path(entry["path"])
-        abs_source = source_dir / rel_source
+        abs_source = source_base / rel_source
         if not abs_source.exists():
             skipped += 1
             failures.append(f"missing source during ingest: {rel_source}")
@@ -442,9 +476,25 @@ def ingest_kb(kb_root: Path, source_dir: Path, enhance_tables: bool = False) -> 
             skipped += 1
             continue
 
-        convert_result = convert_file(abs_source, raw_abs.parent, enhance_tables=enhance_tables)
+        convert_result = convert_file(
+            abs_source,
+            raw_abs.parent,
+            enhance_tables=enhance_tables,
+            artifacts_dir=layout.artifacts_dir,
+        )
         if not convert_result.ok:
-            failures.extend(convert_result.errors)
+            blocked += 1
+            error = "; ".join(convert_result.errors) or "conversion blocked before ingest"
+            failures.append(f"{rel_source}: {error}")
+            state.mark_blocked(
+                rel_source.as_posix(),
+                source_hash,
+                profile=convert_result.outputs.get("profile"),
+                quality_gate=convert_result.outputs.get("quality_gate"),
+                error=error,
+                category=category,
+                ocr_engine=str(convert_result.outputs.get("ocr_engine", "")),
+            )
             continue
 
         produced = Path(convert_result.outputs["md_path"])
@@ -453,7 +503,15 @@ def ingest_kb(kb_root: Path, source_dir: Path, enhance_tables: bool = False) -> 
             if produced.exists():
                 produced.unlink()
 
-        state.mark_ingested(rel_source.as_posix(), raw_rel.as_posix(), source_hash, category=category)
+        state.mark_ingested(
+            rel_source.as_posix(),
+            raw_rel.as_posix(),
+            source_hash,
+            category=category,
+            profile=convert_result.outputs.get("profile"),
+            quality_gate=convert_result.outputs.get("quality_gate"),
+            ocr_engine=str(convert_result.outputs.get("ocr_engine", "")),
+        )
         touched_sources.append(raw_rel.as_posix())
         ingested += 1
 
@@ -467,7 +525,7 @@ def ingest_kb(kb_root: Path, source_dir: Path, enhance_tables: bool = False) -> 
             warnings=failures,
         )
 
-    state.source_dir = str(source_dir.resolve())
+    state.source_dir = str(source_input)
     state.phase = "ingest"
     state.save(layout.root)
     refresh_wiki_index(layout.root, layout.wiki_dir, schema_path=layout.kb_schema_path)
@@ -475,11 +533,14 @@ def ingest_kb(kb_root: Path, source_dir: Path, enhance_tables: bool = False) -> 
     result.outputs = {
         "ingested": ingested,
         "skipped": skipped,
+        "blocked": blocked,
         "total_sources": len(manifest),
         "raw_sources_dir": str(layout.raw_sources_dir),
     }
     if failures:
+        result.ok = False
         result.warnings.extend(failures)
+        result.errors.extend(failures)
     return result
 
 
@@ -592,7 +653,8 @@ def compile_kb(kb_root: Path, force: bool = False, emit_workset: bool = False) -
             summary_body.extend(["", "## Concepts", ""])
             if concepts:
                 for concept in concepts:
-                    summary_body.append(f"- [[{concept}]]")
+                    concept_rel = Path("wiki") / "concepts" / f"{_slugify(concept)}.md"
+                    summary_body.append(f"- [[{concept_rel.with_suffix('').as_posix()}|{concept}]]")
             else:
                 summary_body.append("- _No concepts extracted_")
             summary_abs.write_text("\n".join(summary_body) + "\n", encoding="utf-8")

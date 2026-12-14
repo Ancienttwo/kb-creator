@@ -33,6 +33,7 @@ If the companion Skill is unavailable:
 - Initializes a KB repository with `raw/`, `wiki/`, `outputs/`, `.kb-artifacts/`, and `.kb-state.json`.
 - Creates first-class KB maintenance artifacts including `KB_SCHEMA.md`, `wiki/index.md`, and `wiki/log.md`.
 - Ingests source documents into normalized markdown under `raw/sources/`.
+- Profiles sources before ingest; scanned PDFs/images require OCR and fail closed instead of producing empty raw markdown.
 - Compiles raw sources into `wiki/summaries/`, `wiki/concepts/`, and `wiki/indexes/`, and can emit `.kb-artifacts/compile_workset.json` for higher-level agent workflows.
 - Runs KB health checks and KB lint checks with machine-readable artifacts.
 - Materializes query outputs into `outputs/qa/`, with optional versioned query-note file-back into `wiki/queries/`.
@@ -95,6 +96,7 @@ Run artifacts belong in the KB root:
 - `wiki/summaries/`, `wiki/concepts/`, `wiki/indexes/`, `wiki/queries/<slug>.md`, `wiki/queries/<slug>--vN.md`, `wiki/index.md`, `wiki/log.md`
 - `outputs/qa/`, `outputs/health/`
 - `.kb-artifacts/scan_report.json`
+- `.kb-artifacts/ocr/<source>/page_manifest.jsonl`
 - `.kb-artifacts/health_report.json`
 - `.kb-artifacts/lint_report.json`
 - `.kb-artifacts/vault_registry.json`
@@ -105,6 +107,13 @@ Run artifacts belong in the KB root:
 ## Developer Notes
 
 The internal CLI still preserves JSON-only stdout contracts. Diagnostics go to stderr. This is the stable runtime layer that powers the Skill and should remain safe for tests, automation, and fallback debugging.
+
+PDF conversion is intentionally split by source profile:
+
+- text-layer PDFs use `markitdown`
+- scanned PDFs/images require an OCR backend and page-level artifacts
+- scanned two-page spreads are rendered and split before OCR assembly
+- blocked OCR or quality-gate failures are recorded in `.kb-state.json` with `profile`, `quality_status`, and `failed_checks`
 
 Run the default verification gate before landing changes:
 

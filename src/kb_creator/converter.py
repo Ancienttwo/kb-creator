@@ -8,16 +8,15 @@ contracts.Result so the CLI layer can emit a single JSON object.
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
-import unicodedata
 from pathlib import Path
 from typing import Any
 
 from kb_creator.contracts import Result, log
+from kb_creator.ocr import ocr_image_to_markdown, ocr_pdf_to_markdown
+from kb_creator.source_profile import available_ocr_backends, profile_source, quality_gate_for_markdown
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -25,6 +24,7 @@ from kb_creator.contracts import Result, log
 
 SUPPORTED_EXTENSIONS: set[str] = {
     ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".html", ".htm", ".txt", ".md",
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp",
 }
 
 _CJK_GARBLE_RE = re.compile(r"[\ufffd]{3,}")  # 3+ replacement chars in a row
@@ -55,15 +55,12 @@ def _has_pdfplumber() -> bool:
         return False
 
 
-def _has_ocr_provider() -> bool:
-    return bool(os.environ.get("KB_OCR_ENDPOINT") and os.environ.get("KB_OCR_API_KEY"))
-
-
 def check_deps() -> Result:
     """Report which conversion dependencies are available."""
     markitdown_ok = _has_markitdown()
     pdfplumber_ok = _has_pdfplumber()
-    ocr_ok = _has_ocr_provider()
+    ocr_backends = available_ocr_backends()
+    ocr_ok = bool(ocr_backends)
 
     ready: list[str] = []
     missing: list[str] = []
@@ -80,9 +77,9 @@ def check_deps() -> Result:
         available.append("pdfplumber (not installed)")
 
     if ocr_ok:
-        available.append("ocr_provider")
+        available.extend(f"ocr_backend:{backend.name}" for backend in ocr_backends)
     else:
-        available.append("ocr_provider (env vars not set)")
+        available.append("ocr_backend (none available)")
 
     return Result(
         ok=len(missing) == 0,
@@ -94,6 +91,7 @@ def check_deps() -> Result:
             "markitdown": markitdown_ok,
             "pdfplumber": pdfplumber_ok,
             "ocr_provider": ocr_ok,
+            "ocr_backends": [backend.name for backend in ocr_backends],
         },
     )
 
@@ -197,30 +195,6 @@ def _enhance_tables_pdf(pdf_path: Path, md_text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Scanned-PDF detection
-# ---------------------------------------------------------------------------
-
-
-def _is_scanned_pdf(pdf_path: Path) -> bool:
-    """Heuristic: a scanned PDF has very little extractable text per page."""
-    try:
-        import pdfplumber
-    except ImportError:
-        return False
-
-    try:
-        with pdfplumber.open(pdf_path) as pdf:
-            if not pdf.pages:
-                return False
-            sample = pdf.pages[: min(3, len(pdf.pages))]
-            total_chars = sum(len((p.extract_text() or "").strip()) for p in sample)
-            avg = total_chars / len(sample)
-            return avg < 30  # fewer than 30 chars/page → likely scanned
-    except Exception:
-        return False
-
-
-# ---------------------------------------------------------------------------
 # Single-file conversion
 # ---------------------------------------------------------------------------
 
@@ -255,6 +229,7 @@ def convert_file(
     input_path: Path,
     output_dir: Path,
     enhance_tables: bool = False,
+    artifacts_dir: Path | None = None,
 ) -> Result:
     """Convert a single document to Markdown.
 
@@ -275,28 +250,64 @@ def convert_file(
         result.errors.append(f"unsupported format: {ext}")
         return result
 
+    profile = profile_source(input_path)
+    result.outputs["profile"] = profile
+
+    if profile.get("requires_ocr"):
+        out_path = output_dir / (input_path.stem + ".md")
+        if artifacts_dir is None:
+            artifacts_dir = output_dir / ".kb-artifacts"
+        if not available_ocr_backends():
+            result.outputs.update({
+                "status": "blocked_quality_gate",
+                "quality_status": "blocked_quality_gate",
+                "quality_gate": {
+                    "status": "blocked_quality_gate",
+                    "ok": False,
+                    "failed_checks": ["missing_ocr_backend"],
+                    "warnings": profile.get("warnings", []),
+                },
+                "available_ocr_backends": [],
+            })
+            result.errors.append(
+                "scanned source requires OCR, but no supported OCR backend is available"
+            )
+            return result
+        if profile.get("kind") == "image_source":
+            ocr_result = ocr_image_to_markdown(
+                input_path,
+                out_path,
+                profile=profile,
+                artifacts_dir=artifacts_dir,
+            )
+        else:
+            ocr_result = ocr_pdf_to_markdown(
+                input_path,
+                out_path,
+                profile=profile,
+                artifacts_dir=artifacts_dir,
+            )
+        result.ok = ocr_result.ok
+        result.outputs.update(ocr_result.outputs)
+        result.warnings.extend(ocr_result.warnings)
+        result.errors.extend(ocr_result.errors)
+        result.artifacts.update(ocr_result.artifacts)
+        return result
+
     # Passthrough for plain text / Markdown
     if ext in {".txt", ".md"}:
         out_path = output_dir / (input_path.stem + ".md")
         output_dir.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(input_path.read_bytes())
         qc = quality_check(out_path, input_path)
-        result.ok = True
-        result.outputs = {"md_path": str(out_path), "quality": qc}
+        gate = quality_gate_for_markdown(out_path.read_text(encoding="utf-8", errors="replace"), profile)
+        result.ok = gate["ok"]
+        result.outputs.update({"md_path": str(out_path), "quality": qc, "quality_gate": gate})
         if not qc["ok"]:
             result.warnings.extend(qc["issues"])
+        if not gate["ok"]:
+            result.errors.append(f"quality gate failed: {', '.join(gate['failed_checks'])}")
         return result
-
-    # Scanned-PDF detection
-    if ext == ".pdf" and _is_scanned_pdf(input_path):
-        if not _has_ocr_provider():
-            result.ok = True
-            result.outputs = {
-                "status": "needs_provider",
-                "reason": "scanned PDF detected but OCR provider env vars (KB_OCR_ENDPOINT, KB_OCR_API_KEY) not set",
-            }
-            result.warnings.append("scanned PDF requires OCR provider")
-            return result
 
     # --- markitdown ---
     if not _has_markitdown():
@@ -324,10 +335,13 @@ def convert_file(
 
     # --- quality check ---
     qc = quality_check(out_path, input_path)
-    result.ok = True
-    result.outputs = {"md_path": str(out_path), "quality": qc}
+    gate = quality_gate_for_markdown(out_path.read_text(encoding="utf-8", errors="replace"), profile)
+    result.ok = qc["ok"] and gate["ok"]
+    result.outputs.update({"md_path": str(out_path), "quality": qc, "quality_gate": gate})
     if not qc["ok"]:
         result.warnings.extend(qc["issues"])
+    if not gate["ok"]:
+        result.errors.append(f"quality gate failed: {', '.join(gate['failed_checks'])}")
 
     return result
 
@@ -384,7 +398,7 @@ def convert_batch(
     errored = 0
 
     for p in paths:
-        fr = convert_file(p, output_dir, enhance_tables=enhance_tables)
+        fr = convert_file(p, output_dir, enhance_tables=enhance_tables, artifacts_dir=artifacts_dir)
         entry: dict[str, Any] = {"source": str(p), "ok": fr.ok}
         if fr.ok:
             converted += 1

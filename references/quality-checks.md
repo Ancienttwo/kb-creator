@@ -170,6 +170,16 @@ def check_content_completeness(source_size_kb: int, converted_content: str) -> d
 | XLSX | 30% - 80% | 取决于数据密度 |
 | HTML | 15% - 50% | 取决于 CSS/JS 占比 |
 
+## 5a. 扫描源 OCR 质量门
+
+扫描 PDF / 图片在写入 `raw/sources/` 前必须通过质量门：
+
+- `source_profile.kind` 为 `scanned_pdf`、`scanned_spread_pdf` 或 `image_source` 时必须有 OCR backend。
+- OCR markdown 必须包含页级 manifest 标记，并在 `.kb-artifacts/ocr/<source>/page_manifest.jsonl` 保留逐页记录。
+- 逐页记录字段：`pdf_page`、`side`、`image_path`、`text`、`confidence`、`cjk_chars`、`warnings`。
+- 失败状态固定为 `blocked_quality_gate`；不得继续 `compile`。
+- `.kb-state.json` 必须记录 `profile`、`quality_status`、`failed_checks`、`ocr_engine`（如已选择）。
+
 ## 6. 标题结构验证 (heading_structure)
 
 确认转换结果包含结构化标题，以便后续拆分。

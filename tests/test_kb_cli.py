@@ -5,9 +5,11 @@ import subprocess
 import time
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from kb_creator.contracts import Result
 from kb_creator.kb import compile_kb, ingest_kb, init_kb, status_kb
 from kb_creator.state import KBState
 
@@ -60,6 +62,55 @@ def test_ingest_compile_and_status(tmp_path):
     summary_files = list((kb_root / "wiki" / "summaries" / "research").glob("*.md"))
     assert len(summary_files) == 1
     assert list((kb_root / "wiki" / "concepts").glob("*.md"))
+
+
+def test_ingest_accepts_single_source_file(tmp_path):
+    kb_root = tmp_path / "kb"
+    source = tmp_path / "book.md"
+    source.write_text("# Book\n\n## Chapter\n\nBody text.\n", encoding="utf-8")
+
+    init_kb(kb_root)
+    result = ingest_kb(kb_root, source)
+    state = KBState.load(kb_root)
+
+    assert result.ok
+    assert result.outputs["ingested"] == 1
+    assert (kb_root / "raw" / "sources" / "book.md").exists()
+    assert state.source_dir == str(source.resolve())
+
+
+def test_ingest_blocks_failed_scanned_pdf_without_raw_write(tmp_path):
+    kb_root = tmp_path / "kb"
+    src_root = tmp_path / "sources"
+    src_root.mkdir()
+    (src_root / "scan.pdf").write_bytes(b"%PDF-1.4\n")
+
+    init_kb(kb_root)
+    blocked_result = Result(
+        ok=False,
+        action="convert_file",
+        outputs={
+            "status": "blocked_quality_gate",
+            "profile": {"format": "pdf", "kind": "scanned_pdf", "requires_ocr": True},
+            "quality_gate": {
+                "status": "blocked_quality_gate",
+                "ok": False,
+                "failed_checks": ["missing_ocr_backend"],
+            },
+        },
+        errors=["scanned source requires OCR, but no supported OCR backend is available"],
+    )
+
+    with patch("kb_creator.kb.convert_file", return_value=blocked_result):
+        result = ingest_kb(kb_root, src_root)
+
+    state = KBState.load(kb_root)
+    assert result.ok is False
+    assert result.outputs["blocked"] == 1
+    assert not (kb_root / "raw" / "sources" / "scan.md").exists()
+    assert state.files["scan.pdf"]["status"] == "blocked_quality_gate"
+    assert state.files["scan.pdf"]["quality_status"] == "blocked_quality_gate"
+    assert state.files["scan.pdf"]["failed_checks"] == ["missing_ocr_backend"]
 
 
 def test_compile_emit_workset_only_for_dirty_sources(tmp_path):

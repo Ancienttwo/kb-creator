@@ -23,6 +23,7 @@ from kb_creator.contracts import Result, log
 SUPPORTED_EXTENSIONS: set[str] = {
     ".pdf", ".docx", ".pptx", ".xlsx",
     ".csv", ".html", ".txt", ".md",
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp",
 }
 
 LARGE_FILE_THRESHOLD: int = 50 * 1024  # 50 KB
@@ -160,6 +161,46 @@ def scan(source_dir: Path, artifacts_dir: Path | None = None) -> Result:
         action="scan",
         inputs={"source_dir": str(source_dir)},
     )
+
+    source_dir = Path(source_dir).resolve()
+
+    if source_dir.is_file():
+        ext = source_dir.suffix.lower()
+        result.inputs["source_dir"] = str(source_dir)
+        if ext not in SUPPORTED_EXTENSIONS:
+            result.ok = False
+            result.errors.append(f"unsupported format: {ext}")
+            return result
+        try:
+            size = source_dir.stat().st_size
+        except OSError as exc:
+            result.ok = False
+            result.errors.append(f"Cannot stat {source_dir}: {exc}")
+            return result
+
+        file_manifest = [{"path": source_dir.name, "format": ext, "size": size}]
+        result.outputs = {
+            "total_files": 1,
+            "total_size": size,
+            "total_size_human": _human_size(size),
+            "skipped_files": 0,
+            "format_counts": {ext: 1},
+            "format_sizes": {ext: size},
+            "language": _detect_language([source_dir.name]),
+            "large_files": [{
+                "path": source_dir.name,
+                "size": size,
+                "size_human": _human_size(size),
+            }] if size > LARGE_FILE_THRESHOLD else [],
+            "grouping_suggestions": {
+                "filename_patterns": [],
+                "directory_groups": [],
+            },
+        }
+        if artifacts_dir is not None:
+            result.save_artifact("scan_report", file_manifest, artifacts_dir)
+            log(f"Report saved to {result.artifacts['scan_report']}")
+        return result
 
     if not source_dir.is_dir():
         result.ok = False

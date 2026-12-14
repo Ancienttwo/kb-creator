@@ -78,6 +78,8 @@ def run_health_checks(kb_root: Path) -> Result:
     for stem, entry in note_index.items():
         if entry["frontmatter"].get("type") == "index":
             continue
+        if entry["frontmatter"].get("type") == "log":
+            continue
         degree = len(inbound.get(stem, set())) + len(entry["outbound"])
         if degree < 2:
             weak_links.append(entry["path"])
@@ -103,7 +105,15 @@ def run_health_checks(kb_root: Path) -> Result:
             source_coverage_gaps.append(raw_rel)
 
     stale_indexes: list[str] = []
-    note_mtime = max((path.stat().st_mtime for path in layout.wiki_dir.rglob("*.md")), default=0)
+    index_paths = set(layout.wiki_indexes_dir.glob("*.md"))
+    stale_reference_paths = [
+        path
+        for path in layout.wiki_dir.rglob("*.md")
+        if path not in index_paths
+        and path != layout.wiki_log_path
+        and path != layout.wiki_dir / "index.md"
+    ]
+    note_mtime = max((path.stat().st_mtime for path in stale_reference_paths), default=0)
     for index_path in sorted(layout.wiki_indexes_dir.glob("*.md")):
         if index_path.stat().st_mtime < note_mtime:
             stale_indexes.append(index_path.relative_to(layout.root).as_posix())

@@ -1,5 +1,5 @@
 version = 1
-revision = 2
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
@@ -332,11 +332,12 @@ wheels = [
 
 [[package]]
 name = "kb-creator"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "markitdown" },
     { name = "pdfplumber" },
+    { name = "pillow" },
 ]
 
 [package.optional-dependencies]
@@ -348,6 +349,7 @@ dev = [
 requires-dist = [
     { name = "markitdown", specifier = ">=0.1.5" },
     { name = "pdfplumber", specifier = ">=0.10.0" },
+    { name = "pillow", specifier = ">=10.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
 ]
 provides-extras = ["dev"]

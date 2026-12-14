@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> None:
             input_path=input_path,
             output_dir=output_dir,
             enhance_tables=args.enhance_tables,
+            artifacts_dir=artifacts_dir,
         )
         # Save artifact in single-file mode too, if requested
         if artifacts_dir:

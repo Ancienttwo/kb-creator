@@ -61,10 +61,15 @@ ${CLAUDE_SKILL_DIR}/.venv/bin/python ${CLAUDE_SKILL_DIR}/bin/kb-convert.py --che
 If `ok: false`, install missing tools:
 
 ```bash
-${CLAUDE_SKILL_DIR}/.venv/bin/python -m pip install markitdown pdfplumber
+${CLAUDE_SKILL_DIR}/.venv/bin/python -m pip install markitdown pdfplumber Pillow
 ```
 
 Re-check until `ok: true`.
+
+For scanned PDFs or images, `ok: true` for document conversion dependencies is
+not enough. The dependency report must also list at least one OCR backend such
+as `ocr_backend:paddleocr`, `ocr_backend:paddleocr_cli`, or
+`ocr_backend:tesseract`; otherwise scanned sources are blocked before ingest.
 
 ## Recommended User Install Model
 
@@ -108,6 +113,20 @@ ${CLAUDE_SKILL_DIR}/.venv/bin/python ${CLAUDE_SKILL_DIR}/bin/kb.py query <kb_roo
 ${CLAUDE_SKILL_DIR}/.venv/bin/python ${CLAUDE_SKILL_DIR}/bin/kb.py registry <kb_root>
 ${CLAUDE_SKILL_DIR}/.venv/bin/python ${CLAUDE_SKILL_DIR}/bin/kb.py status <kb_root>
 ```
+
+`kb ingest` accepts either a source directory or one source file. Use a single
+file when re-running one book from a shared raw folder so provenance points to
+the original PDF and unrelated books are not reprocessed.
+
+Scanned sources are fail-closed:
+
+- `kb ingest` profiles every source before conversion.
+- Text-layer PDFs may use `markitdown`.
+- Scanned PDFs and image sources must run `profile -> ocr -> page qa -> raw source`.
+- Two-page spreads must be split before OCR text assembly.
+- OCR outputs must keep page-level JSONL provenance under `.kb-artifacts/ocr/`.
+- If no OCR backend is available, or the page/text quality gate fails, the source is recorded as `blocked_quality_gate` in `.kb-state.json` and is not written to `raw/sources/`.
+- Do not continue to `compile` from blocked sources; fix OCR capability or source quality first.
 
 For source-layer cleanup flows that stop before wiki generation, use the low-level source-layout runtime:
 

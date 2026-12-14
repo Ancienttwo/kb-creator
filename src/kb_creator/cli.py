@@ -29,7 +29,7 @@ def main() -> None:
 
     ingest_parser = subparsers.add_parser("ingest", help="Normalize source documents into raw/")
     ingest_parser.add_argument("kb_root", type=Path)
-    ingest_parser.add_argument("source_dir", type=Path)
+    ingest_parser.add_argument("source_dir", type=Path, help="Source directory or one source file")
     ingest_parser.add_argument("--enhance-tables", action="store_true")
 
     compile_parser = subparsers.add_parser("compile", help="Compile raw sources into wiki/")
@@ -73,8 +73,8 @@ def main() -> None:
     if args.command == "init":
         result = init_kb(args.kb_root)
     elif args.command == "ingest":
-        if not args.source_dir.is_dir():
-            fail("kb_ingest", f"Source directory not found: {args.source_dir}")
+        if not args.source_dir.exists():
+            fail("kb_ingest", f"Source path not found: {args.source_dir}")
         result = ingest_kb(args.kb_root, args.source_dir, enhance_tables=args.enhance_tables)
     elif args.command == "compile":
         result = compile_kb(args.kb_root, force=args.force, emit_workset=args.emit_workset)
